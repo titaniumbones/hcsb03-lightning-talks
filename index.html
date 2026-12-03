@@ -145,22 +145,24 @@ addEventListener("resize", sizeFx); sizeFx();
 const DOUGH = ["#d6a25a", "#c58a3d", "#b87a30", "#caa066", "#a86f2e"];
 const CHIP_POS = [[-12,-10,6,4],[8,-14,7,5],[14,4,6,5],[-4,6,7,5],[-17,10,5,4],[3,17,6,4],[-6,-21,5,4]];
 
+// With "Reduce motion" on, the cookie still appears and crumbles, but the crumbs barely travel and don't wobble.
+const CALM = reduceMotion ? 0.3 : 1;
+
 function cookieBurst(x, y) {
-  if (reduceMotion) return;
   cookies.push({ x, y, t: 0, cracked: false });
   if (!raf) { last = performance.now(); raf = requestAnimationFrame(tick); }
 }
 
 function explode(c) {
   for (let i = 0; i < 30; i++) {                 // dough crumbs
-    const ang = Math.random() * Math.PI * 2, sp = 140 + Math.random() * 360;
-    bits.push({ x: c.x, y: c.y, vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp - 160,
+    const ang = Math.random() * Math.PI * 2, sp = (140 + Math.random() * 360) * CALM;
+    bits.push({ x: c.x, y: c.y, vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp - 160 * CALM,
       r: 3 + Math.random() * 6, rot: Math.random() * 6.28, vr: (Math.random() - .5) * 14,
       col: DOUGH[i % DOUGH.length], chip: false, n: 3 + (i % 3), life: 0, max: 0.9 + Math.random() * 0.5 });
   }
   for (let i = 0; i < 8; i++) {                  // chocolate chips
-    const ang = Math.random() * Math.PI * 2, sp = 120 + Math.random() * 300;
-    bits.push({ x: c.x, y: c.y, vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp - 200,
+    const ang = Math.random() * Math.PI * 2, sp = (120 + Math.random() * 300) * CALM;
+    bits.push({ x: c.x, y: c.y, vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp - 200 * CALM,
       r: 4 + Math.random() * 4, rot: Math.random() * 6.28, vr: (Math.random() - .5) * 18,
       col: i % 2 ? "#3a2112" : "#4b2c18", chip: true, n: 4, life: 0, max: 1.0 + Math.random() * 0.5 });
   }
@@ -177,7 +179,7 @@ function poly(x, y, r, n, rot) {
 
 function drawCookie(c) {
   const p = Math.min(c.t / 0.24, 1);                                  // 0..1 over the first 240 ms
-  const s = 0.4 + 0.8 * p, wob = Math.sin(c.t * 60) * 0.12 * p;
+  const s = 0.4 + 0.8 * p, wob = Math.sin(c.t * 60) * 0.12 * p * CALM;
   ctx.save(); ctx.translate(c.x, c.y); ctx.rotate(wob); ctx.scale(s, s);
   const g = ctx.createRadialGradient(-8, -8, 4, 0, 0, 34);
   g.addColorStop(0, "#e2b36d"); g.addColorStop(1, "#b0742c");
@@ -238,7 +240,20 @@ function render() {
       a.className = "play" + (e.kind === "office" ? " manual" : "");
       a.textContent = e.kind === "office" ? "Open (click through)" : "Play";
       a.target = "_blank"; a.rel = "noopener"; a.href = href;
-      a.addEventListener("click", () => { const d = doneSet(); d.add(e.key); saveDone(d); li.classList.add("done"); });
+      a.addEventListener("click", ev => {
+        const d = doneSet(); d.add(e.key); saveDone(d); li.classList.add("done");
+        // Burst a cookie first, then open the deck ~0.8 s later so the cookie isn't left behind in a background tab.
+        // If the browser blocks that delayed pop-up, the next click on this link opens it normally.
+        if (a.dataset.direct) return;
+        ev.preventDefault();
+        const r = name.getBoundingClientRect();
+        cookieBurst(ev.clientX || r.left + r.width / 2, ev.clientY || r.top + r.height / 2);
+        setTimeout(() => {
+          const w = window.open(href, "_blank");
+          if (w) { try { w.opener = null; } catch {} }
+          else { a.dataset.direct = "1"; $("status").textContent = "Pop-up blocked: click the link again to open this one."; }
+        }, 800);
+      });
       li.append(a);
     } else {
       const n = document.createElement("span");
