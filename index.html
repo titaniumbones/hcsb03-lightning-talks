@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HCSB03 Lightning Talks</title>
+<style>
+  :root { --bg:#fbfaf7; --fg:#1d1d1b; --muted:#6b6b66; --line:#dcd9d0; --accent:#1f5c99; --done:#9a9a94; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#161614; --fg:#ecebe6; --muted:#9c9b94; --line:#33322e; --accent:#7db4ec; --done:#6b6a64; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--fg); font:18px/1.45 system-ui, sans-serif; }
+  main { max-width: 640px; margin: 0 auto; padding: 32px 16px 64px; }
+  h1 { font-size: 1.6rem; margin: 0 0 4px; }
+  .sub { color: var(--muted); margin: 0 0 24px; }
+  .bar { display:flex; gap:12px; align-items:center; flex-wrap:wrap; margin-bottom:20px; }
+  button { font:inherit; padding:8px 16px; border:1px solid var(--line); border-radius:8px;
+           background:transparent; color:var(--fg); cursor:pointer; }
+  button:hover { border-color: var(--accent); }
+  ol { list-style:none; margin:0; padding:0; counter-reset: n; }
+  li { counter-increment: n; display:flex; align-items:center; gap:16px; padding:14px 0;
+       border-top:1px solid var(--line); }
+  li:last-child { border-bottom:1px solid var(--line); }
+  li::before { content: counter(n); color:var(--muted); width:1.6em; text-align:right; }
+  .name { flex:1; font-size:1.25rem; }
+  a.play { color:var(--accent); font-weight:600; text-decoration:none; padding:6px 12px;
+           border:1px solid var(--accent); border-radius:8px; }
+  a.play:focus-visible, button:focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
+  li.done .name { color:var(--done); text-decoration: line-through; }
+  li.done a.play { color:var(--done); border-color:var(--done); }
+  .bad { color:#b3261e; font-size:.9rem; }
+  #status { color:var(--muted); }
+</style>
+</head>
+<body>
+<main>
+  <h1>HCSB03 Lightning Talks</h1>
+  <p class="sub">Random order. Each deck plays itself at 30 seconds a slide in a new tab.</p>
+  <div class="bar">
+    <button id="reshuffle" type="button">Reshuffle</button>
+    <button id="reset" type="button">Clear “done” marks</button>
+    <span id="status" role="status">Loading…</span>
+  </div>
+  <ol id="list"></ol>
+</main>
+
+<script>
+// Paste the SHEET_ID that `make_public_form.py publish` prints.
+const SHEET_ID = "PASTE_SHEET_ID_HERE";
+const DELAY_MS = 30000;               // time per slide
+const TAB = "Form Responses 1";       // the tab Google creates for form answers
+
+const csvUrl = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(TAB)}`;
+const $ = id => document.getElementById(id);
+
+function parseCSV(text) {                      // handles quoted fields, "" escapes, newlines in quotes
+  const rows = []; let row = [], f = "", q = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (q) {
+      if (c === '"' && text[i+1] === '"') { f += '"'; i++; }
+      else if (c === '"') q = false;
+      else f += c;
+    } else if (c === '"') q = true;
+    else if (c === ",") { row.push(f); f = ""; }
+    else if (c === "\n" || c === "\r") {
+      if (c === "\r" && text[i+1] === "\n") i++;
+      row.push(f); f = ""; rows.push(row); row = [];
+    } else f += c;
+  }
+  if (f !== "" || row.length) { row.push(f); rows.push(row); }
+  return rows.filter(r => r.some(x => x.trim() !== ""));
+}
+
+function mulberry32(a) {                       // small seeded PRNG so a reload keeps the same order
+  return function () {
+    a |= 0; a = a + 0x6D2B79F5 | 0;
+    let t = Math.imul(a ^ a >>> 15, 1 | a);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+function shuffle(arr, seed) {
+  const rnd = mulberry32(seed), a = arr.slice();
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(rnd() * (i + 1)); [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+function fileId(link) {
+  const m = /\/presentation\/d\/([\w-]{20,})/.exec(link || "");
+  return m ? m[1] : null;
+}
+const playUrl = id => `https://docs.google.com/presentation/d/${id}/embed?start=true&loop=false&delayms=${DELAY_MS}`;
+
+function getSeed() {
+  const s = new URLSearchParams(location.search).get("seed");
+  return s && /^\d+$/.test(s) ? Number(s) : null;
+}
+function setSeed(seed) {
+  const u = new URL(location.href); u.searchParams.set("seed", seed);
+  history.replaceState(null, "", u);
+}
+
+function doneSet() { try { return new Set(JSON.parse(localStorage.getItem("lt-done") || "[]")); } catch { return new Set(); } }
+function saveDone(s) { try { localStorage.setItem("lt-done", JSON.stringify([...s])); } catch {} }
+
+let entries = [];
+
+function render() {
+  const seed = getSeed();
+  const done = doneSet();
+  const list = $("list"); list.textContent = "";
+  for (const e of shuffle(entries, seed)) {
+    const li = document.createElement("li");
+    const name = document.createElement("span"); name.className = "name"; name.textContent = e.name;
+    li.append(name);
+    if (e.id) {
+      if (done.has(e.id)) li.classList.add("done");
+      const a = document.createElement("a");
+      a.className = "play"; a.textContent = "Play"; a.target = "_blank"; a.rel = "noopener";
+      a.href = playUrl(e.id);
+      a.addEventListener("click", () => { const d = doneSet(); d.add(e.id); saveDone(d); li.classList.add("done"); });
+      li.append(a);
+    } else {
+      const b = document.createElement("span"); b.className = "bad"; b.textContent = "link isn’t a Google Slides link";
+      li.append(b);
+    }
+    list.append(li);
+  }
+  $("status").textContent = `${entries.length} presenter${entries.length === 1 ? "" : "s"}`;
+}
+
+async function load() {
+  if (SHEET_ID.startsWith("PASTE")) { $("status").textContent = "Set SHEET_ID in index.html first."; return; }
+  let text;
+  try {
+    const r = await fetch(csvUrl);
+    if (!r.ok) throw new Error(r.status);
+    text = await r.text();
+  } catch (err) {
+    $("status").textContent = "Couldn’t read the responses sheet. Is it shared “Anyone with the link: Viewer”?";
+    return;
+  }
+  const rows = parseCSV(text);
+  const head = rows.shift().map(h => h.trim().toLowerCase());
+  const iName = head.findIndex(h => h.startsWith("first name"));
+  const iLink = head.findIndex(h => h.startsWith("link"));
+  const iTime = head.findIndex(h => h.startsWith("timestamp"));
+  if (iName < 0 || iLink < 0) { $("status").textContent = "Sheet columns not recognised."; return; }
+
+  // Later submissions replace earlier ones from the same deck, then same first name.
+  rows.sort((a, b) => iTime < 0 ? 0 : new Date(a[iTime]) - new Date(b[iTime]));
+  const byKey = new Map();
+  for (const r of rows) {
+    const name = (r[iName] || "").trim(), id = fileId(r[iLink]);
+    if (!name) continue;
+    byKey.set(id || `bad:${name}`, { name, id });
+  }
+  entries = [...byKey.values()];
+  if (getSeed() === null) setSeed(Math.floor(Math.random() * 2 ** 31));
+  render();
+}
+
+$("reshuffle").addEventListener("click", () => { setSeed(Math.floor(Math.random() * 2 ** 31)); render(); });
+$("reset").addEventListener("click", () => { saveDone(new Set()); render(); });
+load();
+</script>
+</body>
+</html>
