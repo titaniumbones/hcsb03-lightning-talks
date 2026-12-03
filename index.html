@@ -23,20 +23,25 @@
        border-top:1px solid var(--line); }
   li:last-child { border-bottom:1px solid var(--line); }
   li::before { content: counter(n); color:var(--muted); width:1.6em; text-align:right; }
-  .name { flex:1; font-size:1.25rem; }
+  /* the name is a button so it can be clicked (and tabbed to), but it looks like text */
+  button.name { flex:1; text-align:left; font-size:1.25rem; padding:2px 4px; border:0; border-radius:6px; }
+  button.name:hover { background: color-mix(in srgb, var(--accent) 12%, transparent); }
   a.play { color:var(--accent); font-weight:600; text-decoration:none; padding:6px 12px;
-           border:1px solid var(--accent); border-radius:8px; }
+           border:1px solid var(--accent); border-radius:8px; white-space:nowrap; }
+  a.play.manual { font-weight:400; }
   a.play:focus-visible, button:focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
-  li.done .name { color:var(--done); text-decoration: line-through; }
+  li.done button.name { color:var(--done); text-decoration: line-through; }
   li.done a.play { color:var(--done); border-color:var(--done); }
+  .note { color:var(--muted); font-size:.95rem; }
   .bad { color:#b3261e; font-size:.9rem; }
   #status { color:var(--muted); }
+  #fx { position:fixed; inset:0; width:100vw; height:100vh; pointer-events:none; z-index:10; }
 </style>
 </head>
 <body>
 <main>
   <h1>HCSB03 Lightning Talks</h1>
-  <p class="sub">Random order. Each deck plays itself at 30 seconds a slide in a new tab.</p>
+  <p class="sub">Random order. Google Slides decks play themselves at 30 seconds a slide, in a new tab.</p>
   <div class="bar">
     <button id="reshuffle" type="button">Reshuffle</button>
     <button id="reset" type="button">Clear “done” marks</button>
@@ -44,15 +49,18 @@
   </div>
   <ol id="list"></ol>
 </main>
+<canvas id="fx" aria-hidden="true"></canvas>
 
 <script>
-// Paste the SHEET_ID that `make_public_form.py publish` prints.
+// Sheet that the form writes to (shared "Anyone with the link: Viewer").
 const SHEET_ID = "1x0JdqoVynmSb0YqWoFgaT0sBZA7NR3XHR65JXXm-nO4";
 const DELAY_MS = 30000;               // time per slide
 const TAB = "Form Responses 1";       // the tab Google creates for form answers
 
 const csvUrl = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(TAB)}`;
 const $ = id => document.getElementById(id);
+
+/* ---------- data ---------- */
 
 function parseCSV(text) {                      // handles quoted fields, "" escapes, newlines in quotes
   const rows = []; let row = [], f = "", q = false;
@@ -95,6 +103,21 @@ function fileId(link) {
 }
 const playUrl = id => `https://docs.google.com/presentation/d/${id}/embed?start=true&loop=false&delayms=${DELAY_MS}`;
 
+// The sheet is public, so anyone can type anything into the form. Only https links become hrefs.
+function safeHttps(link) {
+  try { const u = new URL((link || "").trim()); return u.protocol === "https:" ? u.href : null; }
+  catch { return null; }
+}
+
+// Turn the form's "What are you presenting from?" answer into one of google / office / none.
+function kindOf(answer, link) {
+  const a = (answer || "").trim().toLowerCase();
+  if (a.startsWith("google")) return "google";
+  if (a.startsWith("office")) return "office";
+  if (a.startsWith("i don")) return "none";
+  return fileId(link) ? "google" : (safeHttps(link) ? "office" : "none");
+}
+
 function getSeed() {
   const s = new URLSearchParams(location.search).get("seed");
   return s && /^\d+$/.test(s) ? Number(s) : null;
@@ -107,6 +130,90 @@ function setSeed(seed) {
 function doneSet() { try { return new Set(JSON.parse(localStorage.getItem("lt-done") || "[]")); } catch { return new Set(); } }
 function saveDone(s) { try { localStorage.setItem("lt-done", JSON.stringify([...s])); } catch {} }
 
+/* ---------- cookie effect ---------- */
+
+const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)").matches;
+const fx = $("fx"), ctx = fx.getContext("2d");
+let cookies = [], bits = [], last = 0, raf = 0;
+
+function sizeFx() {
+  const d = devicePixelRatio || 1;
+  fx.width = innerWidth * d; fx.height = innerHeight * d; ctx.setTransform(d, 0, 0, d, 0, 0);
+}
+addEventListener("resize", sizeFx); sizeFx();
+
+const DOUGH = ["#d6a25a", "#c58a3d", "#b87a30", "#caa066", "#a86f2e"];
+const CHIP_POS = [[-12,-10,6,4],[8,-14,7,5],[14,4,6,5],[-4,6,7,5],[-17,10,5,4],[3,17,6,4],[-6,-21,5,4]];
+
+function cookieBurst(x, y) {
+  if (reduceMotion) return;
+  cookies.push({ x, y, t: 0, cracked: false });
+  if (!raf) { last = performance.now(); raf = requestAnimationFrame(tick); }
+}
+
+function explode(c) {
+  for (let i = 0; i < 30; i++) {                 // dough crumbs
+    const ang = Math.random() * Math.PI * 2, sp = 140 + Math.random() * 360;
+    bits.push({ x: c.x, y: c.y, vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp - 160,
+      r: 3 + Math.random() * 6, rot: Math.random() * 6.28, vr: (Math.random() - .5) * 14,
+      col: DOUGH[i % DOUGH.length], chip: false, n: 3 + (i % 3), life: 0, max: 0.9 + Math.random() * 0.5 });
+  }
+  for (let i = 0; i < 8; i++) {                  // chocolate chips
+    const ang = Math.random() * Math.PI * 2, sp = 120 + Math.random() * 300;
+    bits.push({ x: c.x, y: c.y, vx: Math.cos(ang) * sp, vy: Math.sin(ang) * sp - 200,
+      r: 4 + Math.random() * 4, rot: Math.random() * 6.28, vr: (Math.random() - .5) * 18,
+      col: i % 2 ? "#3a2112" : "#4b2c18", chip: true, n: 4, life: 0, max: 1.0 + Math.random() * 0.5 });
+  }
+}
+
+function poly(x, y, r, n, rot) {
+  ctx.beginPath();
+  for (let i = 0; i < n; i++) {
+    const a = rot + i * 6.2832 / n, rr = r * (i % 2 ? 0.65 : 1.15);
+    ctx.lineTo(x + Math.cos(a) * rr, y + Math.sin(a) * rr);
+  }
+  ctx.closePath();
+}
+
+function drawCookie(c) {
+  const p = Math.min(c.t / 0.24, 1);                                  // 0..1 over the first 240 ms
+  const s = 0.4 + 0.8 * p, wob = Math.sin(c.t * 60) * 0.12 * p;
+  ctx.save(); ctx.translate(c.x, c.y); ctx.rotate(wob); ctx.scale(s, s);
+  const g = ctx.createRadialGradient(-8, -8, 4, 0, 0, 34);
+  g.addColorStop(0, "#e2b36d"); g.addColorStop(1, "#b0742c");
+  ctx.fillStyle = g; ctx.beginPath(); ctx.arc(0, 0, 32, 0, 6.2832); ctx.fill();
+  ctx.fillStyle = "#3a2112";
+  for (const [cx, cy, rx, ry] of CHIP_POS) { ctx.beginPath(); ctx.ellipse(cx, cy, rx, ry, cx, 0, 6.2832); ctx.fill(); }
+  if (p > 0.6) {                                                      // crack, just before it goes
+    ctx.strokeStyle = "#5a3818"; ctx.lineWidth = 2.2; ctx.beginPath();
+    ctx.moveTo(-3, -30); ctx.lineTo(4, -14); ctx.lineTo(-5, -2); ctx.lineTo(5, 12); ctx.lineTo(-2, 30); ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function tick(now) {
+  const dt = Math.min((now - last) / 1000, 0.05); last = now;
+  ctx.clearRect(0, 0, innerWidth, innerHeight);
+  for (const c of cookies) {
+    c.t += dt;
+    if (c.t < 0.26) drawCookie(c);
+    else if (!c.cracked) { c.cracked = true; explode(c); }
+  }
+  cookies = cookies.filter(c => c.t < 0.3);
+  for (const b of bits) {
+    b.life += dt; b.vy += 1100 * dt; b.vx *= 0.995;
+    b.x += b.vx * dt; b.y += b.vy * dt; b.rot += b.vr * dt;
+    ctx.globalAlpha = Math.max(0, 1 - Math.pow(b.life / b.max, 2));
+    ctx.fillStyle = b.col; poly(b.x, b.y, b.r, b.n, b.rot); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  bits = bits.filter(b => b.life < b.max && b.y < innerHeight + 40);
+  if (cookies.length || bits.length) raf = requestAnimationFrame(tick);
+  else { raf = 0; ctx.clearRect(0, 0, innerWidth, innerHeight); }
+}
+
+/* ---------- page ---------- */
+
 let entries = [];
 
 function render() {
@@ -115,18 +222,29 @@ function render() {
   const list = $("list"); list.textContent = "";
   for (const e of shuffle(entries, seed)) {
     const li = document.createElement("li");
-    const name = document.createElement("span"); name.className = "name"; name.textContent = e.name;
+    const name = document.createElement("button");
+    name.className = "name"; name.type = "button"; name.textContent = e.name;
+    name.addEventListener("click", ev => {
+      const r = ev.currentTarget.getBoundingClientRect();
+      // Mouse clicks burst where you clicked; keyboard activation (clientX 0) bursts from the name.
+      cookieBurst(ev.clientX || r.left + r.width / 2, ev.clientY || r.top + r.height / 2);
+    });
     li.append(name);
-    if (e.id) {
-      if (done.has(e.id)) li.classList.add("done");
+
+    const href = e.kind === "google" ? (e.id && playUrl(e.id)) : e.kind === "office" ? e.url : null;
+    if (href) {
+      if (done.has(e.key)) li.classList.add("done");
       const a = document.createElement("a");
-      a.className = "play"; a.textContent = "Play"; a.target = "_blank"; a.rel = "noopener";
-      a.href = playUrl(e.id);
-      a.addEventListener("click", () => { const d = doneSet(); d.add(e.id); saveDone(d); li.classList.add("done"); });
+      a.className = "play" + (e.kind === "office" ? " manual" : "");
+      a.textContent = e.kind === "office" ? "Open (click through)" : "Play";
+      a.target = "_blank"; a.rel = "noopener"; a.href = href;
+      a.addEventListener("click", () => { const d = doneSet(); d.add(e.key); saveDone(d); li.classList.add("done"); });
       li.append(a);
     } else {
-      const b = document.createElement("span"); b.className = "bad"; b.textContent = "link isn’t a Google Slides link";
-      li.append(b);
+      const n = document.createElement("span");
+      if (e.kind === "none") { n.className = "note"; n.textContent = "no link"; }
+      else { n.className = "bad"; n.textContent = "link isn’t usable"; }
+      li.append(n);
     }
     list.append(li);
   }
@@ -134,7 +252,6 @@ function render() {
 }
 
 async function load() {
-  if (SHEET_ID.startsWith("PASTE")) { $("status").textContent = "Set SHEET_ID in index.html first."; return; }
   let text;
   try {
     const r = await fetch(csvUrl);
@@ -146,20 +263,25 @@ async function load() {
   }
   const rows = parseCSV(text);
   const head = rows.shift().map(h => h.trim().toLowerCase());
-  const iName = head.findIndex(h => h.startsWith("first name"));
-  const iLink = head.findIndex(h => h.startsWith("link"));
-  const iTime = head.findIndex(h => h.startsWith("timestamp"));
-  if (iName < 0 || iLink < 0) { $("status").textContent = "Sheet columns not recognised."; return; }
+  const col = prefix => head.findIndex(h => h.startsWith(prefix));
+  const iName = col("first name"), iTime = col("timestamp"), iKind = col("what are you presenting from");
+  const iG = col("link to your slides"), iO = col("office 365 link");
+  if (iName < 0 || iG < 0) { $("status").textContent = "Sheet columns not recognised."; return; }
 
-  // Later submissions replace earlier ones from the same deck, then same first name.
+  // Latest submission per first name wins, whichever kind it was.
+  // (Two students with the same first name would collapse into one row; there aren't any in this class.)
   rows.sort((a, b) => iTime < 0 ? 0 : new Date(a[iTime]) - new Date(b[iTime]));
-  const byKey = new Map();
+  const byName = new Map();
   for (const r of rows) {
-    const name = (r[iName] || "").trim(), id = fileId(r[iLink]);
+    const name = (r[iName] || "").trim();
     if (!name) continue;
-    byKey.set(id || `bad:${name}`, { name, id });
+    const gLink = (r[iG] || "").trim(), oLink = iO < 0 ? "" : (r[iO] || "").trim();
+    const kind = kindOf(iKind < 0 ? "" : r[iKind], gLink || oLink);
+    const id = kind === "google" ? fileId(gLink) : null;
+    const url = kind === "office" ? safeHttps(oLink || gLink) : null;
+    byName.set(name.toLowerCase(), { name, kind, id, url, key: name.toLowerCase() });
   }
-  entries = [...byKey.values()];
+  entries = [...byName.values()];
   if (getSeed() === null) setSeed(Math.floor(Math.random() * 2 ** 31));
   render();
 }
